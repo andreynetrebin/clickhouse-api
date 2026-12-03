@@ -1,4 +1,3 @@
-from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -85,9 +84,9 @@ def get_events(
     fields_sql = ", ".join(f"`{field}`" for field in selected_fields)
     query = (
         f"SELECT {fields_sql} FROM {TABLE} WHERE {where_sql} "
-        "ORDER BY timestamp, line_number LIMIT {limit:UInt32} OFFSET {offset:UInt64}"
+        "ORDER BY timestamp, line_number LIMIT {fetch_limit:UInt32} OFFSET {offset:UInt64}"
     )
-    parameters.update({"limit": limit, "offset": offset})
+    parameters.update({"fetch_limit": limit + 1, "offset": offset})
 
     try:
         client = get_clickhouse_client()
@@ -96,7 +95,8 @@ def get_events(
             parameters=parameters,
             settings={"max_execution_time": settings.clickhouse_query_timeout, "readonly": 1},
         )
-        items = [dict(zip(result.column_names, row)) for row in result.result_rows]
+        items = [dict(zip(result.column_names, row)) for row in result.result_rows[:limit]]
+        has_more = len(result.result_rows) > limit
         total = None
         if include_total:
             count_result = client.query(
@@ -116,7 +116,7 @@ def get_events(
             "offset": offset,
             "returned": len(items),
             "total": total,
-            "has_more": len(items) == limit,
+            "has_more": has_more,
         },
         "filters": {
             "date_from": date_from.isoformat(),
