@@ -1,0 +1,9 @@
+services:
+  clickhouse-api:
+    build: .
+    container_name: clickhouse-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
