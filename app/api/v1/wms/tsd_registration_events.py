@@ -23,7 +23,7 @@ ERRORS_TABLE = "log_1c.jr_events_wms_errors"
 DEFAULT_PAGE_SIZE = 100
 MAX_PAGE_SIZE = 1000
 DEFAULT_EXPORT_PAGE_SIZE = 5000
-MAX_EXPORT_PAGE_SIZE = 10000
+MAX_EXPORT_PAGE_SIZE = 5000
 
 
 def _validate_period(date_from: AwareDatetime | None, date_to: AwareDatetime | None) -> None:
