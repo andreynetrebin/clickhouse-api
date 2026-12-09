@@ -22,9 +22,10 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
-# Legacy WMS Tech Log endpoint — keep its path and response unchanged.
+# Legacy path remains unchanged for existing clients.
 app.include_router(events_router, prefix="/api/v1")
-# New domain-specific API sections.
+# New domain-specific path uses the same WMS Tech Log handler.
+app.include_router(events_router, prefix="/api/v1/wms/tech-log")
 app.include_router(tsd_registration_events_router, prefix="/api/v1")
 
 
