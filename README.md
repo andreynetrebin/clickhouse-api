@@ -17,7 +17,7 @@ Requires Python 3.12+.
 ```bash
 git clone https://github.com/andreynetrebin/clickhouse-api.git
 cd clickhouse-api
-git checkout feature/events-period-api
+git checkout feature/wms-tsd-registration-api
 python -m venv .venv
 # Windows: .venv\\Scripts\\activate
 source .venv/bin/activate
@@ -105,3 +105,39 @@ Response shape:
 pip install pytest httpx
 pytest -q
 ```
+
+
+## WMS TSD registration journal
+
+Source tables:
+
+- `log_1c.jr_events_wms_pairs` — request/response pairs.
+- `log_1c.jr_events_wms_errors` — registration errors.
+
+All endpoints below require the `X-API-Key` header. Date filters use an inclusive start and exclusive end and accept ISO-8601 timestamps with a timezone.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/v1/wms/tsd/registration-events` | Combined pairs and errors |
+| GET | `/api/v1/wms/tsd/registration-events/pairs` | Pair list, numbered pages |
+| GET | `/api/v1/wms/tsd/registration-events/pairs/export` | Pair export in cursor-based pages, including request/response bodies |
+| GET | `/api/v1/wms/tsd/registration-events/errors` | Error list |
+| GET | `/api/v1/wms/tsd/registration-events/search` | Case-insensitive substring search in request body |
+| GET | `/api/v1/wms/tsd/registration-events/pairs/{request_id}` | Pair details and full bodies |
+
+Common filters: `date_from`, `date_to`, `method`, `action`, `device`, `terminal`, `user_name`, `session_id`, `connection_id`.
+
+Numbered list endpoints use `page` (default 1) and `page_size` (default 100, max 1000). The export endpoint uses `page_size` (default 5000, max 5000) and returns `next_cursor`. Pass that value as `cursor` on the next request. The cursor is signed and bound to the original filters; changing filters between pages is rejected.
+
+Search example:
+
+```http
+GET /api/v1/wms/tsd/registration-events/search?text=GetSerialNumber&date_from=2026-11-25T00:00:00Z&date_to=2026-11-26T00:00:00Z&page=1&page_size=100
+X-API-Key: YOUR_API_KEY
+```
+
+Search checks `request_body_json` only. It returns summary fields; use the pair details endpoint to retrieve complete request and response bodies.
+
+The old `GET /api/v1/events` route remains available without changes. The WMS Tech Log route is also exposed as `GET /api/v1/wms/tech-log/events`. Readiness is available at `GET /health/ready`; `GET /health` remains a liveness check.
+
+The UT Tech Log route is intentionally not exposed yet: its ClickHouse source table and column schema have not been supplied, so the API does not guess them.
