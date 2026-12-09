@@ -126,17 +126,15 @@ def list_registration_events(
         SELECT toString(request_id) AS event_id, 'pair' AS event_type, request_ts AS event_ts,
                method, action, device, terminal, user_name, session_id, connection_id,
                pair_status AS status, toNullable(toInt64(processing_ms)) AS processing_ms,
-               toNullable(toInt64(elapsed_ms)) AS elapsed_ms, request_body_json AS request_body,
-               response_body_json AS response_body, CAST(NULL, 'Nullable(String)') AS error_text
+               toNullable(toInt64(elapsed_ms)) AS elapsed_ms,
+               CAST(NULL, 'Nullable(String)') AS error_text
         FROM {PAIRS_TABLE} WHERE {pair_where}
         UNION ALL
         SELECT CAST(NULL, 'Nullable(String)') AS event_id, 'error' AS event_type, event_ts,
                method, CAST(NULL, 'Nullable(String)') AS action, device, terminal, user_name,
                session_id, connection_id, 'error' AS status,
                CAST(NULL, 'Nullable(Int64)') AS processing_ms,
-               CAST(NULL, 'Nullable(Int64)') AS elapsed_ms,
-               CAST(NULL, 'Nullable(String)') AS request_body,
-               CAST(NULL, 'Nullable(String)') AS response_body, comment_raw AS error_text
+               CAST(NULL, 'Nullable(Int64)') AS elapsed_ms, comment_raw AS error_text
         FROM {ERRORS_TABLE} WHERE {error_where}
     """
     params = {**pair_params, **error_params}
