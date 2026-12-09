@@ -36,7 +36,7 @@ def test_cursor_rejects_changed_filters(monkeypatch):
 def test_cursor_rejects_tampering(monkeypatch):
     monkeypatch.setattr(tsd, "get_settings", lambda: DummySettings())
     cursor = tsd._encode_cursor(datetime(2026, 12, 9, tzinfo=timezone.utc), 123, {})
-    tampered = cursor[:-2] + ("aa" if not cursor.endswith("aa") else "bb")
+    tampered = ("A" if cursor[0] != "A" else "B") + cursor[1:]
 
     with pytest.raises(HTTPException) as exc:
         tsd._decode_cursor(tampered, {})
