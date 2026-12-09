@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import AwareDatetime
 
 from app.core.config import get_settings
@@ -264,7 +264,7 @@ def search_request_body(
 
 
 @router.get("/pairs/{request_id}", summary="Детали пары запроса и ответа")
-def get_pair(request_id: int):
+def get_pair(request_id: int = Path(..., ge=0, le=18446744073709551615)):
     result = _query(
         f"SELECT request_id, method, action, device, terminal, request_ts, response_ts, "
         f"processing_ms, elapsed_ms, pair_status, user_name, session_id, connection_id, "
