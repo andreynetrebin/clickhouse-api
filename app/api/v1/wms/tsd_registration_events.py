@@ -36,10 +36,10 @@ def _where(date_from, date_to, method=None, action=None, device=None, terminal=N
     clauses = []
     params: dict[str, Any] = {}
     if date_from is not None:
-        clauses.append("request_ts >= {date_from:DateTime64(3)}")
+        clauses.append("request_ts >= {date_from:DateTime64(6)}")
         params["date_from"] = date_from
     if date_to is not None:
-        clauses.append("request_ts < {date_to:DateTime64(3)}")
+        clauses.append("request_ts < {date_to:DateTime64(6)}")
         params["date_to"] = date_to
     for name, value in (("method", method), ("action", action), ("device", device),
                         ("terminal", terminal), ("user_name", user_name),
@@ -190,8 +190,8 @@ def export_pairs(
                            user_name, session_id, connection_id)
     if cursor:
         cursor_ts, cursor_id = _decode_cursor(cursor, filters)
-        where += (" AND (request_ts < {cursor_ts:DateTime64(3)} OR "
-                  "(request_ts = {cursor_ts:DateTime64(3)} AND request_id < {cursor_id:UInt64}))")
+        where += (" AND (request_ts < {cursor_ts:DateTime64(6)} OR "
+                  "(request_ts = {cursor_ts:DateTime64(6)} AND request_id < {cursor_id:Int64}))")
         params.update({"cursor_ts": cursor_ts, "cursor_id": cursor_id})
     result = _query(
         f"SELECT request_id, method, action, device, terminal, request_ts, response_ts, "
@@ -262,7 +262,7 @@ def search_request_body(
 
 
 @router.get("/pairs/{request_id}", summary="Детали пары запроса и ответа")
-def get_pair(request_id: int = Path(..., ge=0, le=18446744073709551615)):
+def get_pair(request_id: int = Path(..., ge=-9223372036854775808, le=9223372036854775807)):
     result = _query(
         f"SELECT request_id, method, action, device, terminal, request_ts, response_ts, "
         f"processing_ms, elapsed_ms, pair_status, user_name, session_id, connection_id, "
