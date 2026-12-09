@@ -55,7 +55,9 @@ def test_period_validation():
 def test_api_routes_keep_legacy_events_and_add_registration_api():
     from app.main import app
 
-    paths = {route.path for route in app.routes}
+    # Use the public OpenAPI schema instead of app.routes internals:
+    # newer FastAPI versions may keep included routers as _IncludedRouter objects.
+    paths = set(app.openapi()["paths"])
     assert "/api/v1/events" in paths
     assert "/api/v1/wms/tech-log/events" in paths
     assert "/api/v1/wms/tsd/registration-events" in paths
