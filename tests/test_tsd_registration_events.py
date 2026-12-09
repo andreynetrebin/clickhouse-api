@@ -50,3 +50,15 @@ def test_period_validation():
             datetime(2026, 12, 9, tzinfo=timezone.utc),
         )
     assert exc.value.status_code == 422
+
+
+def test_api_routes_keep_legacy_events_and_add_registration_api():
+    from app.main import app
+
+    paths = {route.path for route in app.routes}
+    assert "/api/v1/events" in paths
+    assert "/api/v1/wms/tech-log/events" in paths
+    assert "/api/v1/wms/tsd/registration-events" in paths
+    assert "/api/v1/wms/tsd/registration-events/pairs/export" in paths
+    assert "/api/v1/wms/tsd/registration-events/search" in paths
+    assert "/health/ready" in paths
