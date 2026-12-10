@@ -123,11 +123,12 @@ All endpoints below require the `X-API-Key` header. Date filters use an inclusiv
 | GET | `/api/v1/wms/tsd/registration-events/pairs/export` | Pair export in cursor-based pages, including request/response bodies |
 | GET | `/api/v1/wms/tsd/registration-events/errors` | Error list |
 | GET | `/api/v1/wms/tsd/registration-events/search` | Case-insensitive substring search in request body |
-| GET | `/api/v1/wms/tsd/registration-events/pairs/{request_id}` | Pair details and full bodies |
+| GET | `/api/v1/wms/tsd/registration-events/pairs/by-row-id/{row_id}` | Exact pair lookup by unique UUID | 
+| GET | `/api/v1/wms/tsd/registration-events/pairs/{request_id}` | Legacy lookup by request ID (returns the pair with the greatest row_id when IDs repeat) |
 
 Common filters: `date_from`, `date_to`, `method`, `action`, `device`, `terminal`, `user_name`, `session_id`, `connection_id`.
 
-Numbered list endpoints use `page` (default 1) and `page_size` (default 100, max 1000). The export endpoint uses `page_size` (default 5000, max 5000) and returns `next_cursor`. Pass that value as `cursor` on the next request. The cursor is signed and bound to the original filters; changing filters between pages is rejected.
+Numbered list endpoints use `page` (default 1) and `page_size` (default 100, max 1000). The export endpoint uses `page_size` (default 5000, max 5000) and returns `next_cursor`. Pass that value as `cursor` on the next request. The cursor is signed and bound to the original filters; changing filters between pages is rejected. Pair pagination sorts by `request_ts DESC, request_id DESC, row_id DESC`; the unique ClickHouse UUID `row_id` is the final tie-breaker and is included in list/export responses. The export cursor stores all three values, so rows sharing a timestamp and request ID are not skipped or repeated.
 
 Search example:
 
