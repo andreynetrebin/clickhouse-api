@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from uuid import UUID
+from uuid import UUID
 
 import pytest
 from fastapi import HTTPException
@@ -67,6 +68,7 @@ def test_api_routes_keep_legacy_events_and_add_registration_api():
     assert "/api/v1/wms/tech-log/events" in paths
     assert "/api/v1/wms/tsd/registration-events" in paths
     assert "/api/v1/wms/tsd/registration-events/pairs/export" in paths
+    assert "/api/v1/wms/tsd/registration-events/pairs/by-row-id/{row_id}" in paths
     assert "/api/v1/wms/tsd/registration-events/pairs/by-row-id/{row_id}" in paths
     assert "/api/v1/wms/tsd/registration-events/search" in paths
     assert "/health/ready" in paths
