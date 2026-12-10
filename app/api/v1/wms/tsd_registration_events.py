@@ -125,14 +125,16 @@ def list_registration_events(
                                        user_name, session_id, connection_id)
     error_where = error_where.replace("request_ts", "event_ts")
     union = f"""
-        SELECT toString(request_id) AS event_id, 'pair' AS event_type, request_ts AS event_ts,
+        SELECT toString(request_id) AS event_id, toString(row_id) AS row_id,
+               'pair' AS event_type, request_ts AS event_ts,
                method, action, device, terminal, user_name, session_id, connection_id,
                pair_status AS status, toNullable(toInt64(processing_ms)) AS processing_ms,
                toNullable(toInt64(elapsed_ms)) AS elapsed_ms,
                CAST(NULL, 'Nullable(String)') AS error_text
         FROM {PAIRS_TABLE} WHERE {pair_where}
         UNION ALL
-        SELECT CAST(NULL, 'Nullable(String)') AS event_id, 'error' AS event_type, event_ts,
+        SELECT CAST(NULL, 'Nullable(String)') AS event_id,
+               CAST(NULL, 'Nullable(String)') AS row_id, 'error' AS event_type, event_ts,
                method, CAST(NULL, 'Nullable(String)') AS action, device, terminal, user_name,
                session_id, connection_id, 'error' AS status,
                CAST(NULL, 'Nullable(Int64)') AS processing_ms,
@@ -265,6 +267,26 @@ def search_request_body(
             "pagination": {"page": page, "page_size": page_size, "total": total,
                            "total_pages": (total + page_size - 1) // page_size},
             "search": {"text": text, "field": "request_body_json", "case_sensitive": False}}
+
+
+@router.get("/pairs/by-row-id/{row_id}", summary="Получение пары по уникальному row_id")
+def get_pair_by_row_id(row_id: str):
+    try:
+        normalized_row_id = str(UUID(row_id))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(status_code=422, detail="row_id must be a valid UUID") from exc
+
+    result = _query(
+        f"SELECT row_id, request_id, method, action, device, terminal, request_ts, response_ts, "
+        f"processing_ms, elapsed_ms, pair_status, user_name, session_id, connection_id, "
+        f"request_file, response_file, request_body_json, response_body_json "
+        f"FROM {PAIRS_TABLE} WHERE row_id = {{row_id:UUID}} LIMIT 1",
+        {"row_id": normalized_row_id},
+    )
+    items = _rows(result)
+    if not items:
+        raise HTTPException(status_code=404, detail="Registration pair not found")
+    return {"success": True, "data": items[0]}
 
 
 @router.get("/pairs/{request_id}", summary="Детали пары запроса и ответа")
