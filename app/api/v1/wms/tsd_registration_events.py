@@ -4,6 +4,7 @@ import hmac
 import json
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import AwareDatetime
@@ -77,15 +78,15 @@ def _filter_hash(filters: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(filters, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _encode_cursor(request_ts: Any, request_id: Any, filters: dict[str, Any]) -> str:
+def _encode_cursor(request_ts: Any, request_id: Any, row_id: Any, filters: dict[str, Any]) -> str:
     payload = {"ts": request_ts.isoformat() if hasattr(request_ts, "isoformat") else str(request_ts),
-               "id": str(request_id), "filters": _filter_hash(filters)}
+               "id": str(request_id), "row_id": str(row_id), "filters": _filter_hash(filters)}
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
     signature = hmac.new(_cursor_secret(), raw, hashlib.sha256).digest()
     return base64.urlsafe_b64encode(raw + b"." + signature).decode().rstrip("=")
 
 
-def _decode_cursor(cursor: str, filters: dict[str, Any]) -> tuple[datetime, int]:
+def _decode_cursor(cursor: str, filters: dict[str, Any]) -> tuple[datetime, int, str]:
     try:
         token = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
         raw, separator, signature = token[:-33], token[-33:-32], token[-32:]
@@ -97,7 +98,8 @@ def _decode_cursor(cursor: str, filters: dict[str, Any]) -> tuple[datetime, int]
         payload = json.loads(raw)
         if payload["filters"] != _filter_hash(filters):
             raise ValueError("filters changed")
-        return datetime.fromisoformat(payload["ts"]), int(payload["id"])
+        row_id = str(UUID(payload["row_id"]))
+        return datetime.fromisoformat(payload["ts"]), int(payload["id"]), row_id
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid or incompatible cursor") from exc
 
@@ -163,10 +165,10 @@ def list_pairs(
                            user_name, session_id, connection_id)
     total = int(_query(f"SELECT count() FROM {PAIRS_TABLE} WHERE {where}", params).result_rows[0][0])
     result = _query(
-        f"SELECT request_id, method, action, device, terminal, request_ts, response_ts, "
+        f"SELECT row_id, request_id, method, action, device, terminal, request_ts, response_ts, "
         f"processing_ms, elapsed_ms, pair_status, user_name, session_id, connection_id, "
         f"request_file, response_file FROM {PAIRS_TABLE} WHERE {where} "
-        "ORDER BY request_ts DESC, request_id DESC LIMIT {limit:UInt32} OFFSET {offset:UInt64}",
+        "ORDER BY request_ts DESC, request_id DESC, row_id DESC LIMIT {limit:UInt32} OFFSET {offset:UInt64}",
         {**params, "limit": page_size, "offset": (page - 1) * page_size},
     )
     return {"success": True, "data": _rows(result),
@@ -189,22 +191,26 @@ def export_pairs(
     where, params = _where(date_from, date_to, method, action, device, terminal,
                            user_name, session_id, connection_id)
     if cursor:
-        cursor_ts, cursor_id = _decode_cursor(cursor, filters)
+        cursor_ts, cursor_id, cursor_row_id = _decode_cursor(cursor, filters)
         where += (" AND (request_ts < {cursor_ts:DateTime64(6)} OR "
-                  "(request_ts = {cursor_ts:DateTime64(6)} AND request_id < {cursor_id:Int64}))")
-        params.update({"cursor_ts": cursor_ts, "cursor_id": cursor_id})
+                  "(request_ts = {cursor_ts:DateTime64(6)} AND request_id < {cursor_id:Int64}) OR "
+                  "(request_ts = {cursor_ts:DateTime64(6)} AND request_id = {cursor_id:Int64} "
+                  "AND row_id < {cursor_row_id:UUID}))")
+        params.update({"cursor_ts": cursor_ts, "cursor_id": cursor_id,
+                       "cursor_row_id": cursor_row_id})
     result = _query(
-        f"SELECT request_id, method, action, device, terminal, request_ts, response_ts, "
+        f"SELECT row_id, request_id, method, action, device, terminal, request_ts, response_ts, "
         f"processing_ms, elapsed_ms, pair_status, user_name, session_id, connection_id, "
         f"request_file, response_file, request_body_json, response_body_json "
         f"FROM {PAIRS_TABLE} WHERE {where} "
-        "ORDER BY request_ts DESC, request_id DESC LIMIT {limit:UInt32}",
+        "ORDER BY request_ts DESC, request_id DESC, row_id DESC LIMIT {limit:UInt32}",
         {**params, "limit": page_size + 1},
     )
     items = _rows(result)
     has_more = len(items) > page_size
     items = items[:page_size]
-    next_cursor = _encode_cursor(items[-1]["request_ts"], items[-1]["request_id"], filters) if has_more else None
+    next_cursor = _encode_cursor(items[-1]["request_ts"], items[-1]["request_id"],
+                                  items[-1]["row_id"], filters) if has_more else None
     return {"success": True, "data": items,
             "pagination": {"page_size": page_size, "returned": len(items),
                            "has_more": has_more, "next_cursor": next_cursor}}
@@ -249,10 +255,10 @@ def search_request_body(
     params["search_text"] = text
     total = int(_query(f"SELECT count() FROM {PAIRS_TABLE} WHERE {where}", params).result_rows[0][0])
     result = _query(
-        f"SELECT request_id, method, action, device, terminal, request_ts, response_ts, "
+        f"SELECT row_id, request_id, method, action, device, terminal, request_ts, response_ts, "
         f"processing_ms, elapsed_ms, pair_status, user_name, session_id, connection_id, "
         f"request_file, response_file FROM {PAIRS_TABLE} WHERE {where} "
-        "ORDER BY request_ts DESC, request_id DESC LIMIT {limit:UInt32} OFFSET {offset:UInt64}",
+        "ORDER BY request_ts DESC, request_id DESC, row_id DESC LIMIT {limit:UInt32} OFFSET {offset:UInt64}",
         {**params, "limit": page_size, "offset": (page - 1) * page_size},
     )
     return {"success": True, "data": _rows(result),
@@ -264,10 +270,11 @@ def search_request_body(
 @router.get("/pairs/{request_id}", summary="Детали пары запроса и ответа")
 def get_pair(request_id: int = Path(..., ge=-9223372036854775808, le=9223372036854775807)):
     result = _query(
-        f"SELECT request_id, method, action, device, terminal, request_ts, response_ts, "
+        f"SELECT row_id, request_id, method, action, device, terminal, request_ts, response_ts, "
         f"processing_ms, elapsed_ms, pair_status, user_name, session_id, connection_id, "
         f"request_file, response_file, request_body_json, response_body_json "
-        f"FROM {PAIRS_TABLE} WHERE request_id = {{request_id:UInt64}} LIMIT 1",
+        f"FROM {PAIRS_TABLE} WHERE request_id = {{request_id:Int64}} "
+        "ORDER BY row_id DESC LIMIT 1",
         {"request_id": request_id},
     )
     items = _rows(result)
