@@ -1,6 +1,8 @@
 import secrets
 
-from fastapi import Header, HTTPException, status
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+
+from fastapi import Depends, Header, HTTPException, status
 
 from app.core.config import get_settings
 
@@ -19,3 +21,18 @@ async def require_api_key(x_api_key: str | None = Header(default=None, alias="X-
             detail="Invalid or missing API key",
             headers={"WWW-Authenticate": "ApiKey"},
         )
+
+
+async def require_legacy_key(
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    login: HTTPBasicCredentials | None = Depends(HTTPBasic(auto_error=False)),
+) -> None:
+    if x_api_key is not None:
+        await require_api_key(x_api_key)
+        return
+    try:
+        await require_api_key(login.password if login and login.username == "api" else None)
+    except HTTPException as error:
+        if error.status_code == 401:
+            error.headers = {"WWW-Authenticate": 'Basic realm="1C Analytics"'}
+        raise

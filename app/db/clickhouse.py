@@ -16,6 +16,8 @@ def get_clickhouse_client() -> Client:
         password=settings.clickhouse_password,
         database=settings.clickhouse_database,
         secure=settings.clickhouse_secure,
+        autogenerate_session_id=False,
+        settings={"readonly": 1, "max_execution_time": settings.clickhouse_query_timeout},
         connect_timeout=10,
         send_receive_timeout=settings.clickhouse_query_timeout,
     )

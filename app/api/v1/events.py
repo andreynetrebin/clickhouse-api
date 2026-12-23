@@ -3,6 +3,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AwareDatetime
 
+from app.schemas.tech import ALLOWED_FIELDS, DEFAULT_FIELDS
 from app.core.config import get_settings
 from app.core.security import require_api_key
 from app.db.clickhouse import get_clickhouse_client
@@ -10,26 +11,6 @@ from app.db.clickhouse import get_clickhouse_client
 router = APIRouter(prefix="/events", tags=["Events"], dependencies=[Depends(require_api_key)])
 
 TABLE = "log_1c.tj_events_wms"
-
-# Explicit allowlist prevents SQL injection through the fields query parameter.
-ALLOWED_FIELDS = {
-    "timestamp", "directory_name", "source_file", "line_number", "loaded_at",
-    "event_name", "level", "duration_sec", "p_processName", "t_computerName",
-    "t_connectID", "usr", "dbpid", "osThread", "sessionID", "sessionID_main",
-    "sessionID_extra", "trans", "func", "module", "method", "memory",
-    "memoryPeak", "inBytes", "outBytes", "cpuTime_sec", "tableName", "context",
-    "sql", "sdbl", "planSQLText", "exception", "locks", "waitConnections",
-    "deadlockConnectionIntersections", "lkaid", "lka", "lkp", "lkpid", "lksrc",
-    "rows", "rowsAffected", "description", "agentURL", "procURL", "pid",
-    "processID", "txt", "data", "severity", "category",
-}
-DEFAULT_FIELDS = [
-    "timestamp", "event_name", "duration_sec", "directory_name", "p_processName",
-    "t_computerName", "t_connectID", "usr", "sessionID", "func", "module",
-    "method", "cpuTime_sec", "memory", "memoryPeak", "inBytes", "outBytes",
-    "tableName", "waitConnections", "locks", "description", "processID", "pid",
-]
-
 
 def _validate_fields(fields: str | None) -> list[str]:
     if not fields:

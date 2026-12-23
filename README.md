@@ -1,14 +1,64 @@
-# ClickHouse API
+# ClickHouse API для журналов 1С и Axelot
 
-Read-only REST API for 1C event data stored in ClickHouse.
+Самостоятельный сервис чтения. Дашборд 1c-tj-analytics работает отдельно. В API нет HTML-страниц дашборда или его статических файлов. Интерактивная документация доступна на [Swagger](http://localhost:8001/docs). Все методы данных принимают X-API-Key из .env.
 
-## Data source
+## Быстрый запуск из PowerShell
 
-- Database: `log_1c`
-- Table: `tj_events_wms`
-- Period column: `timestamp DateTime64(6, 'Europe/Moscow')`
+После установки зависимостей заполните .env по образцу .env.example. Переменные процесса имеют приоритет над .env. Если в сессии задан устаревший пароль, удалите его из окружения этой сессии командой `Remove-Item Env:CLICKHOUSE_PASSWORD -ErrorAction SilentlyContinue`.
 
-The API filters the period as **[date_from, date_to)**: the start is inclusive and the end is exclusive. Supply ISO-8601 timestamps with an explicit timezone offset. Values are passed as typed ClickHouse parameters, not concatenated into SQL.
+```powershell
+.\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+Docker Compose публикует порт 8001 хоста на 8000 контейнера. Проверка готовности — /health/ready.
+
+## Методы GET под /api/v1
+
+| Путь | Назначение |
+|---|---|
+| /metadata/sources | Поля, фильтры, поисковые колонки и единицы длительности |
+| /tj/ut и /tj/wms | Технологический журнал |
+| /jr/wms | Полный ЖР WMS (демо) |
+| /axelot | Axelot (демо) |
+| /tsd/pairs и /tsd/errors | Пары и ошибки ТСД |
+| /locks/{system}/events, /summary, /event | Ожидания, таймауты и взаимоблокировки для ut и wms |
+| /performance/{system}/summary, /timeline, /top | Статистика ТЖ, динамика и самые долгие события |
+| /diagnostics/wms/trace | Поиск по session_id и опциональному connection_id в ТЖ WMS, полном ЖР, парах и ошибках за период до часа |
+
+Для шести журналов добавьте к базовому пути один из суффиксов.
+
+| Суффикс | Результат |
+|---|---|
+| /events | Детализация с выбором fields и сортировкой sort=recent или slowest |
+| /search | Тот же формат, обязательный text. Для пар search_in=request, response или both (по умолчанию) |
+| /summary | Число событий и доступные метрики, опционально group_by |
+| /timeline | Сводка по интервалам bucket=minute, hour или day, по умолчанию minute |
+| /top и /filters | Значения обязательного group_by и их частоты по убыванию |
+
+Общий формат — data и has_more. Передавайте date_from и date_to с часовым поясом, период [начало, конец) до 24 часов. limit от 1 до 1000, offset до 10000. Фильтры where повторяются. Для trace лимит до 200 применяется независимо к каждому источнику в sources. Совпадение идентификаторов не доказывает причинную связь. В Axelot используйте отдельный поиск по correlation_id. Демо-таблицы могут не покрывать выбранный период.
+
+Специализированные методы /axelot/event и /jr/wms/event получают запись по составному ключу. Поля ключа можно запросить через fields, event_epoch вычисляется из event_time в секундах Unix, log_date соответствует дате записи. Для пар доступен /tsd/pairs/by-row-id/{row_id}. Курсорная выгрузка реализована для пар ТСД. Для /tsd/pairs и /tsd/errors без суффикса действует прежний формат page и page_size.
+
+```powershell
+$base = 'http://localhost:8001/api/v1'
+$headers = @{'X-API-Key' = $env:API_KEY}
+$period = 'date_from=2026-12-10T07:00:00Z&date_to=2026-12-10T07:05:00Z'
+Invoke-RestMethod "$base/performance/ut/top?$period&min_ms=500&limit=10" -Headers $headers
+Invoke-RestMethod "$base/tsd/pairs/search?$period&text=GetSerialNumber&search_in=both" -Headers $headers
+Invoke-RestMethod "$base/diagnostics/wms/trace?$period&session_id=123" -Headers $headers
+```
+
+Для примеров задайте API_KEY в окружении клиента. Код маршрутов расположен в app/api/v1, модели в app/schemas, общая диагностика в app/services, построение SQL в app/repositories. Адаптеры прежних методов /api/... и специализированные запросы аналитики остаются в app/analytics. Старые адреса /api/v1/logs и /api/v1/wms/tsd/registration-events доступны без миграции. Для выгрузки также доступен /api/v1/tsd/pairs/export.
+
+
+### Поиск по телам ТСД
+
+- /api/wms/pairs?body_search=GetSerialNumber ищет в обоих телах и возвращает таблицу интерфейса (start, length).
+- /api/v1/wms/tsd/registration-events/search?text=GetSerialNumber&search_in=both возвращает краткие записи (page, page_size). Без search_in ищет только в запросе.
+- /api/v1/wms/tsd/registration-events/pairs/export?text=GetSerialNumber&search_in=response&page_size=100 возвращает полные записи. Для следующей страницы передайте pagination.next_cursor как cursor с теми же фильтрами. Без text выгружаются все подходящие пары, с text по умолчанию поиск в обоих телах.
+
+Значения search_in — request, response, both. Для больших выгрузок задавайте date_from и date_to.
+
 
 ## Run locally
 
@@ -28,12 +78,12 @@ cp .env.example .env
 Set ClickHouse connection details and a long random `API_KEY` in `.env`, then run:
 
 ```bash
-uvicorn app.main:app --reload
+uvicorn app.main:app --port 8001 --reload
 ```
 
-- Swagger: http://localhost:8000/docs
-- Liveness: http://localhost:8000/health
-- ClickHouse connectivity: http://localhost:8000/health/clickhouse
+- Swagger: http://localhost:8001/docs
+- Liveness: http://localhost:8001/health
+- ClickHouse connectivity: http://localhost:8001/health/clickhouse
 
 ## Events endpoint
 
@@ -59,7 +109,7 @@ By default the API returns commonly used event fields. Pass `fields` to request 
 Example:
 
 ```bash
-curl -G "http://localhost:8000/api/v1/events" \\
+curl -G "http://localhost:8001/api/v1/events" \\
   -H "X-API-Key: YOUR_API_KEY" \\
   --data-urlencode "date_from=2026-12-02T10:00:00+03:00" \\
   --data-urlencode "date_to=2026-12-02T11:00:00+03:00" \\
@@ -137,8 +187,42 @@ GET /api/v1/wms/tsd/registration-events/search?text=GetSerialNumber&date_from=20
 X-API-Key: YOUR_API_KEY
 ```
 
-Search checks `request_body_json` only. It returns summary fields; use the pair details endpoint to retrieve complete request and response bodies.
+By default search checks `request_body_json`. It returns summary fields; use the pair details endpoint to retrieve complete request and response bodies.
 
 The old `GET /api/v1/events` route remains available without changes. The WMS Tech Log route is also exposed as `GET /api/v1/wms/tech-log/events`. Readiness is available at `GET /health/ready`; `GET /health` remains a liveness check.
 
-The UT Tech Log route is intentionally not exposed yet: its ClickHouse source table and column schema have not been supplied, so the API does not guess them.
+## Диагностика
+
+Все три GET-метода требуют X-API-Key. Существующие методы остаются доступны.
+
+- `/api/v1/logs` возвращает каталог полей, фильтров (dimensions), полей текстового поиска и метрик.
+- `/api/v1/logs/{source}/events` выдаёт последние события. Задайте fields через запятую для деталей, offset до 10000 для следующей страницы, sort=slowest для самых долгих операций.
+- `/api/v1/logs/{source}/summary` считает события и, где есть длительность, число измерений measured, максимум max_ms и приближённые percentiles_ms [p50, p95, p99]. Без измерений перцентили равны null. group_by принимает одну размерность, bucket принимает minute, hour или day (UTC). Сначала идут новые интервалы, внутри них группы по убыванию числа событий.
+
+| source | Таблица | Время | Длительность |
+|---|---|---|---|
+| tj-wms, tj-ut | tj_events_wms, tj_events_ut | timestamp | duration_sec × 1000 |
+| jr-wms | jr_events_wms_full_demo (демо) | event_time | — |
+| axelot | axelot_tsd_logs (демо) | timestamp | elapsed_ms |
+| pairs | jr_events_wms_pairs | request_ts | elapsed_ms |
+| errors | jr_events_wms_errors | event_ts | — |
+
+Для событий и сводок обязательны date_from и date_to с часовым поясом. Интервал [начало, конец) до 24 часов, строки без времени исключены. Повторяйте where=поле=значение для точного совпадения по нескольким полям (И). text ищет подстроку без учёта регистра, min_ms задаёт нижнюю границу длительности. Начинайте с короткого интервала, особенно для поиска по телам сообщений.
+
+Ответ содержит data и has_more. limit по умолчанию 100, максимум 1000 с учётом API_MAX_LIMIT. В сводке limit применяется ко всем группам вместе. Если has_more=true, сузьте период или фильтры. Страницы событий могут смещаться при догрузке данных.
+
+Примеры для Bash с ключом в переменной API_KEY
+
+```bash
+logs() {
+  curl -G "http://localhost:8001/api/v1/logs/$1" -H "X-API-Key: $API_KEY" \
+    --data-urlencode "date_from=2026-12-10T10:00:00+03:00" \
+    --data-urlencode "date_to=2026-12-10T10:15:00+03:00" "${@:2}"
+}
+logs errors/summary -d group_by=device
+logs pairs/summary -d group_by=method -d bucket=minute
+logs tj-ut/events -d sort=slowest -d min_ms=500 -d fields=event_name,duration_sec,context,sql
+logs tj-wms/events -d where=event_name=EXCP -d fields=usr,exception,context
+logs jr-wms/summary -d group_by=severity
+logs axelot/events --data-urlencode "where=correlation_id=$CORRELATION_ID" -d fields=message,correlation_inferred
+```

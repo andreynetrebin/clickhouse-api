@@ -3,15 +3,19 @@ import hashlib
 import hmac
 import json
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
+import logging
+from clickhouse_connect.driver.binding import DT64Param
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import AwareDatetime
 
 from app.core.config import get_settings
 from app.core.security import require_api_key
 from app.db.clickhouse import get_clickhouse_client
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/wms/tsd/registration-events",
@@ -57,13 +61,22 @@ def _rows(result: Any) -> list[dict[str, Any]]:
 
 def _query(sql: str, params: dict[str, Any]) -> Any:
     settings = get_settings()
+    # Preserve fractional seconds in DateTime64 parameters, including cursor boundaries.
+    params = {k: DT64Param(v) if isinstance(v, datetime) else v for k, v in params.items()}
     try:
         return get_clickhouse_client().query(
             sql, parameters=params,
-            settings={"max_execution_time": settings.clickhouse_query_timeout, "readonly": 1},
+            settings={
+                "max_execution_time": settings.clickhouse_query_timeout,
+                "readonly": 1,
+            },
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="ClickHouse query failed") from exc
+        logger.exception("ClickHouse query failed: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="ClickHouse query failed",
+        ) from exc
 
 
 def _cursor_secret() -> bytes:
@@ -178,6 +191,20 @@ def list_pairs(
                            "total_pages": (total + page_size - 1) // page_size}}
 
 
+SearchArea = Literal["request", "response", "both"]
+
+
+def _body_condition(area: SearchArea) -> str:
+    fields = {
+        "request": ["request_body_json"],
+        "response": ["response_body_json"],
+        "both": ["request_body_json", "response_body_json"],
+    }[area]
+    return " AND (" + " OR ".join(
+        f"positionCaseInsensitiveUTF8({column}, {{search_text:String}}) > 0" for column in fields
+    ) + ")"
+
+
 @router.get("/pairs/export", summary="Постраничная выгрузка пар с курсором")
 def export_pairs(
     date_from: AwareDatetime | None = None, date_to: AwareDatetime | None = None,
@@ -186,12 +213,18 @@ def export_pairs(
     session_id: str | None = None, connection_id: str | None = None,
     page_size: int = Query(DEFAULT_EXPORT_PAGE_SIZE, ge=1, le=MAX_EXPORT_PAGE_SIZE),
     cursor: str | None = None,
+    text: str | None = Query(None, min_length=2, max_length=500),
+    search_in: SearchArea = "both",
 ):
     _validate_period(date_from, date_to)
     filters = _filter_args(date_from, date_to, method, action, device, terminal,
                            user_name, session_id, connection_id)
     where, params = _where(date_from, date_to, method, action, device, terminal,
                            user_name, session_id, connection_id)
+    if text:
+        where += _body_condition(search_in)
+        params["search_text"] = text
+        filters.update(text=text, search_in=search_in)
     if cursor:
         cursor_ts, cursor_id, cursor_row_id = _decode_cursor(cursor, filters)
         where += (" AND (request_ts < {cursor_ts:DateTime64(6)} OR "
@@ -241,9 +274,10 @@ def list_errors(
                            "total_pages": (total + page_size - 1) // page_size}}
 
 
-@router.get("/search", summary="Поиск текста внутри тела запроса")
+@router.get("/search", summary="Поиск текста в запросе и ответе")
 def search_request_body(
     text: str = Query(..., min_length=2, max_length=500),
+    search_in: SearchArea = "request",
     date_from: AwareDatetime | None = None, date_to: AwareDatetime | None = None,
     method: str | None = None, action: str | None = None, device: str | None = None,
     terminal: str | None = None, user_name: str | None = None,
@@ -253,7 +287,7 @@ def search_request_body(
     _validate_period(date_from, date_to)
     where, params = _where(date_from, date_to, method, action, device, terminal,
                            user_name, session_id, connection_id)
-    where += " AND positionCaseInsensitiveUTF8(request_body_json, {search_text:String}) > 0"
+    where += _body_condition(search_in)
     params["search_text"] = text
     total = int(_query(f"SELECT count() FROM {PAIRS_TABLE} WHERE {where}", params).result_rows[0][0])
     result = _query(
@@ -266,7 +300,7 @@ def search_request_body(
     return {"success": True, "data": _rows(result),
             "pagination": {"page": page, "page_size": page_size, "total": total,
                            "total_pages": (total + page_size - 1) // page_size},
-            "search": {"text": text, "field": "request_body_json", "case_sensitive": False}}
+            "search": {"text": text, "field": "both" if search_in == "both" else f"{search_in}_body_json", "case_sensitive": False}}
 
 
 @router.get("/pairs/by-row-id/{row_id}", summary="Получение пары по уникальному row_id")

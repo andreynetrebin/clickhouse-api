@@ -8,3 +8,7 @@ venv/
 htmlcov/
 .idea/
 .vscode/
+
+# Local WMS exports
+wms_pairs_*.jsonl
+wms_pairs_export.log
