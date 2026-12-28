@@ -500,11 +500,15 @@ def wms_journal_demo_events(
     search: str = Query("", max_length=300),
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
+    order_by: Literal["event_time", "severity", "event_name", "user_name", "comment"] = "event_time",
+    order_dir: Literal["asc", "desc"] = "desc",
     client=Depends(get_clickhouse_client),
 ):
     start, end = wms_demo_period(client, date_from, date_to, journal_demo_logs.latest_timestamp, timedelta(hours=1))
     try:
-        data = journal_demo_logs.read_events(client, start, end, level, event_type, search.strip(), offset, limit)
+        data = journal_demo_logs.read_events(
+            client, start, end, level, event_type, search.strip(), offset, limit, order_by, order_dir
+        )
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Не удалось загрузить журнал регистрации.") from exc
     return {**data, "date_from": start.isoformat(), "date_to": end.isoformat()}
@@ -552,6 +556,8 @@ def wms_errors(
     search: str = Query("", max_length=300),
     start: int = Query(0, ge=0),
     length: int = Query(50, ge=1, le=100),
+    order_by: Literal["event_ts", "method", "device", "comment_raw"] = "event_ts",
+    order_dir: Literal["asc", "desc"] = "desc",
     client=Depends(get_clickhouse_client),
 ):
     start_dt = _wms_datetime(date_from, "date_from")
@@ -574,6 +580,15 @@ def wms_errors(
             f"positionCaseInsensitiveUTF8(ifNull({field}, ''), {{search:String}}) > 0" for field in fields
         ) + ")")
     condition = "WHERE " + " AND ".join(clauses) if clauses else ""
+    sort_fields = {
+        "event_ts": "event_ts",
+        "method": "nullIf(method, '')",
+        "device": "coalesce(nullIf(device, ''), nullIf(terminal, ''))",
+        "comment_raw": "nullIf(comment_raw, '')",
+    }
+    order = f"{sort_fields[order_by]} {order_dir.upper()} NULLS LAST"
+    if order_by != "event_ts":
+        order += ", event_ts DESC NULLS LAST"
     try:
         total = client.query(
             f"SELECT count() FROM {WMS_ERRORS_TABLE} {condition}", parameters=params
@@ -583,7 +598,7 @@ def wms_errors(
                    user_name, session_id, connection_id, comment_raw, source_file
             FROM {WMS_ERRORS_TABLE}
             {condition}
-            ORDER BY event_ts DESC NULLS LAST, device, method, source_file, terminal,
+            ORDER BY {order}, device, method, source_file, terminal,
                      user_name, session_id, connection_id, comment_raw
             LIMIT {{length:UInt32}} OFFSET {{start:UInt64}}
         """, parameters={**params, "length": length, "start": start})
