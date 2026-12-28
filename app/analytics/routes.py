@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.core.security import require_legacy_key
 from app.db.clickhouse import get_clickhouse_client
 
-from . import axelot_logs, journal_demo_logs, journal_locks
+from . import axelot_logs, journal_demo_logs, journal_locks, tech_diagnostics
 
 
 
@@ -56,6 +56,9 @@ def metric(value, previous):
         "delta": delta,
         "delta_pct": (delta / abs(previous) * 100) if previous else (None if value == 0 else None),
     }
+
+
+router.include_router(tech_diagnostics.create_router(get_clickhouse_client, parse_local_datetime))
 
 
 @router.get("/api/health")
