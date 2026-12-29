@@ -252,6 +252,57 @@ def wms_filters(method: list[str] | None = Query(default=None), client = Depends
         raise HTTPException(status_code=503, detail="ClickHouse query failed") from exc
 
 
+def _wms_pair_clauses(params, method, device, action, date_from, date_to, pair_status, min_ms,
+                      request_id, session_id, connection_id, body_search, search, overlap):
+    clauses = _wms_filters(params, method, device, action)
+    start_dt = _wms_datetime(date_from, "date_from")
+    end_dt = _wms_datetime(date_to, "date_to")
+    if start_dt and end_dt and end_dt <= start_dt:
+        raise HTTPException(422, "Конец периода должен быть позже начала.")
+    if start_dt:
+        start_sql = "toDateTime64({date_from:String}, 6, 'UTC')"
+        if overlap:
+            clauses.append(f"(request_ts >= {start_sql} OR response_ts >= {start_sql})")
+        else:
+            clauses.append(f"request_ts >= {start_sql}")
+        params["date_from"] = start_dt.strftime("%Y-%m-%d %H:%M:%S.%f")
+    if end_dt:
+        end_sql = "toDateTime64({date_to:String}, 6, 'UTC')"
+        time_field = "coalesce(request_ts, response_ts)" if overlap else "request_ts"
+        clauses.append(f"{time_field} < {end_sql}")
+        params["date_to"] = end_dt.strftime("%Y-%m-%d %H:%M:%S.%f")
+    for field, value in (("session_id", session_id), ("connection_id", connection_id)):
+        if value:
+            clauses.append(f"{field} = {{{field}:String}}")
+            params[field] = value
+    if pair_status:
+        clauses.append("pair_status = {pair_status:String}")
+        params["pair_status"] = pair_status
+    if min_ms is not None:
+        clauses.append("processing_ms >= {min_ms:Int32}")
+        params["min_ms"] = min_ms
+    if request_id is not None:
+        clauses.append("request_id = {request_id:Int64}")
+        params["request_id"] = request_id
+    if body_search:
+        clauses.append(
+            "(positionCaseInsensitiveUTF8(ifNull(request_body_json, ''), {body_search:String}) > 0 "
+            "OR positionCaseInsensitiveUTF8(ifNull(response_body_json, ''), {body_search:String}) > 0)"
+        )
+        params["body_search"] = body_search
+    if search:
+        clauses.append(
+            "(positionCaseInsensitiveUTF8(toString(ifNull(request_id, 0)), {search:String}) > 0 "
+            "OR positionCaseInsensitiveUTF8(ifNull(method, ''), {search:String}) > 0 "
+            "OR positionCaseInsensitiveUTF8(ifNull(device, ''), {search:String}) > 0 "
+            "OR positionCaseInsensitiveUTF8(ifNull(terminal, ''), {search:String}) > 0 "
+            "OR positionCaseInsensitiveUTF8(ifNull(user_name, ''), {search:String}) > 0 "
+            "OR positionCaseInsensitiveUTF8(ifNull(action, ''), {search:String}) > 0)"
+        )
+        params["search"] = search
+    return clauses
+
+
 @router.get("/api/wms/summary")
 def wms_summary(
     date_from: str | None = None,
@@ -259,18 +310,19 @@ def wms_summary(
     method: list[str] | None = Query(default=None),
     device: list[str] | None = Query(default=None),
     action: list[str] | None = Query(default=None),
+    pair_status: str | None = None,
+    min_ms: int | None = Query(None, ge=0, le=2**31 - 1),
+    request_id: int | None = Query(None, ge=-(2**63), le=2**63 - 1),
+    body_search: str | None = Query(None, max_length=300),
+    search: str = Query(""),
+    session_id: str | None = Query(None, max_length=128),
+    connection_id: str | None = Query(None, max_length=128),
+    overlap: bool = False,
     client = Depends(get_clickhouse_client),
 ):
     params = {}
-    clauses = _wms_filters(params, method, device, action)
-    start_dt = _wms_datetime(date_from, "date_from")
-    end_dt = _wms_datetime(date_to, "date_to")
-    if start_dt:
-        clauses.append("request_ts >= {date_from:DateTime64(6)}")
-        params["date_from"] = start_dt
-    if end_dt:
-        clauses.append("request_ts < {date_to:DateTime64(6)}")
-        params["date_to"] = end_dt
+    clauses = _wms_pair_clauses(params, method, device, action, date_from, date_to, pair_status, min_ms,
+                                request_id, session_id, connection_id, body_search, search, overlap)
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
     try:
         row = client.query(
@@ -314,48 +366,19 @@ def wms_pairs(
     device: list[str] | None = Query(default=None),
     action: list[str] | None = Query(default=None),
     pair_status: str | None = None,
-    min_ms: int | None = Query(None, ge=0),
-    request_id: int | None = None,
+    min_ms: int | None = Query(None, ge=0, le=2**31 - 1),
+    request_id: int | None = Query(None, ge=-(2**63), le=2**63 - 1),
     body_search: str | None = Query(None, max_length=300),
     order_by: str = Query("request_ts", pattern="^(request_ts|response_ts|processing_ms|request_id|method|device|action|pair_status)$"),
     order_dir: str = Query("desc", pattern="^(asc|desc)$"),
+    session_id: str | None = Query(None, max_length=128),
+    connection_id: str | None = Query(None, max_length=128),
+    overlap: bool = False,
     client = Depends(get_clickhouse_client),
 ):
     params = {"limit": length, "offset": start}
-    clauses = _wms_filters(params, method, device, action)
-    start_dt = _wms_datetime(date_from, "date_from")
-    end_dt = _wms_datetime(date_to, "date_to")
-    if start_dt:
-        clauses.append("request_ts >= {date_from:DateTime64(6)}")
-        params["date_from"] = start_dt
-    if end_dt:
-        clauses.append("request_ts < {date_to:DateTime64(6)}")
-        params["date_to"] = end_dt
-    if pair_status:
-        clauses.append("pair_status = {pair_status:String}")
-        params["pair_status"] = pair_status
-    if min_ms is not None:
-        clauses.append("processing_ms >= {min_ms:Int32}")
-        params["min_ms"] = min_ms
-    if request_id is not None:
-        clauses.append("request_id = {request_id:Int64}")
-        params["request_id"] = request_id
-    if body_search:
-        clauses.append(
-            "(positionCaseInsensitiveUTF8(ifNull(request_body_json, ''), {body_search:String}) > 0 "
-            "OR positionCaseInsensitiveUTF8(ifNull(response_body_json, ''), {body_search:String}) > 0)"
-        )
-        params["body_search"] = body_search
-    if search:
-        clauses.append(
-            "(positionCaseInsensitiveUTF8(toString(ifNull(request_id, 0)), {search:String}) > 0 "
-            "OR positionCaseInsensitiveUTF8(ifNull(method, ''), {search:String}) > 0 "
-            "OR positionCaseInsensitiveUTF8(ifNull(device, ''), {search:String}) > 0 "
-            "OR positionCaseInsensitiveUTF8(ifNull(terminal, ''), {search:String}) > 0 "
-            "OR positionCaseInsensitiveUTF8(ifNull(user_name, ''), {search:String}) > 0 "
-            "OR positionCaseInsensitiveUTF8(ifNull(action, ''), {search:String}) > 0)"
-        )
-        params["search"] = search
+    clauses = _wms_pair_clauses(params, method, device, action, date_from, date_to, pair_status, min_ms,
+                                request_id, session_id, connection_id, body_search, search, overlap)
     where_sql = "WHERE " + " AND ".join(clauses) if clauses else ""
     order_sql = f"{order_by} {order_dir.upper()}"
     try:
@@ -368,10 +391,10 @@ def wms_pairs(
             SELECT
                 request_id, method, device, terminal, action,
                 request_ts, response_ts, processing_ms, elapsed_ms,
-                pair_status, user_name, session_id, connection_id
+                pair_status, user_name, session_id, connection_id, toString(row_id), toString(request_id)
             FROM {WMS_PAIRS_TABLE}
             {where_sql}
-            ORDER BY {order_sql}
+            ORDER BY {order_sql}, row_id
             LIMIT {{limit:UInt32}} OFFSET {{offset:UInt64}}
             """,
             parameters=params,
@@ -379,7 +402,7 @@ def wms_pairs(
         columns = [
             "request_id", "method", "device", "terminal", "action",
             "request_ts", "response_ts", "processing_ms", "elapsed_ms",
-            "pair_status", "user_name", "session_id", "connection_id",
+            "pair_status", "user_name", "session_id", "connection_id", "row_id", "request_id_text",
         ]
         data = []
         for values in rows:
@@ -394,17 +417,26 @@ def wms_pairs(
 
 
 @router.get("/api/wms/pairs/{request_id}")
-def wms_pair_detail(request_id: int, client = Depends(get_clickhouse_client)):
+def wms_pair_detail(
+    request_id: int, row_id: UUID | None = None, client=Depends(get_clickhouse_client),
+):
+    parameters = {"request_id": request_id}
+    condition = "request_id = {request_id:Int64}"
+    if row_id is not None:
+        parameters["row_id"] = str(row_id)
+        condition = "row_id = {row_id:UUID} AND (request_id = {request_id:Int64} OR (isNull(request_id) AND {request_id:Int64} = 0))"
     try:
         rows = client.query(
             f"""
             SELECT request_id, request_body_json, response_body_json,
-                   request_file, response_file, pair_status
+                   request_file, response_file, pair_status, request_ts, response_ts,
+                   session_id, connection_id, method, action, device, toString(row_id)
             FROM {WMS_PAIRS_TABLE}
-            WHERE request_id = {{request_id:Int64}}
+            WHERE {condition}
+            ORDER BY request_ts DESC, row_id
             LIMIT 1
             """,
-            parameters={"request_id": request_id},
+            parameters=parameters,
         ).result_rows
         if not rows:
             raise HTTPException(status_code=404, detail="Пара запрос–ответ не найдена")
@@ -416,6 +448,10 @@ def wms_pair_detail(request_id: int, client = Depends(get_clickhouse_client)):
             "request_file": row[3],
             "response_file": row[4],
             "pair_status": row[5],
+            "request_ts": row[6].isoformat() if row[6] else None,
+            "response_ts": row[7].isoformat() if row[7] else None,
+            "session_id": row[8], "connection_id": row[9],
+            "method": row[10], "action": row[11], "device": row[12], "row_id": row[13],
         }
     except HTTPException:
         raise
@@ -648,12 +684,18 @@ def lock_events(
     limit: int = Query(50, ge=1, le=100),
     order_by: Literal["recorded_at", "started_at", "duration_sec", "waiter", "connections"] = "recorded_at",
     order_dir: Literal["asc", "desc"] = "desc",
+    session: str = Query("", max_length=128),
+    connection: int | None = Query(None, ge=1, le=2**32 - 1),
+    min_sec: float | None = Query(None, ge=0, allow_inf_nan=False),
     client=Depends(get_clickhouse_client),
 ):
     table = journal_locks.TABLES[system]
     start, end = lock_period(client, table, date_from, date_to)
     try:
-        result = journal_locks.read_events(client, table, kind, start, end, offset, limit, order_by, order_dir)
+        result = journal_locks.read_events(
+            client, table, kind, start, end, offset, limit, order_by, order_dir,
+            session=session.strip(), connection=connection, min_sec=min_sec,
+        )
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Не удалось загрузить список событий ТЖ {LOCK_LABELS[system]}.") from exc
     return {**result, "date_from": start.isoformat(), "date_to": end.isoformat()}

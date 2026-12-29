@@ -110,15 +110,27 @@ def serialize(row):
     }
 
 
-def read_events(client, table, kind, start, end, offset, limit, order_by="recorded_at", order_dir="desc"):
-    wait_filter = f"AND {WAIT_CONDITION}" if kind == "waits" else ""
+def read_events(client, table, kind, start, end, offset, limit, order_by="recorded_at", order_dir="desc",
+                *, session="", connection=None, min_sec=None):
+    predicates = [WAIT_CONDITION] if kind == "waits" else []
+    params = {}
+    if session:
+        predicates.append("sessionID = {session:String}")
+        params["session"] = session
+    if connection is not None:
+        predicates.append("(t_connectID = {connection:UInt32} OR has(extractAll(waitConnections, '[0-9]+'), toString({connection:UInt32})))")
+        params["connection"] = connection
+    if min_sec is not None:
+        predicates.append("duration_sec > 0 AND duration_sec >= {min_sec:Float64}")
+        params["min_sec"] = min_sec
+    where = "WHERE " + " AND ".join(predicates) if predicates else ""
     base = f"""
         SELECT {EVENT_COLUMNS}
         FROM log_1c.{{table:Identifier}}
         PREWHERE timestamp >= fromUnixTimestamp64Micro({{start:Int64}})
              AND timestamp < fromUnixTimestamp64Micro({{end:Int64}})
              AND event_name = {{event_name:String}}
-        WHERE 1 {wait_filter}
+        {where}
     """
     field = EVENT_SORT_FIELDS[order_by]
     direction = {"asc": "ASC", "desc": "DESC"}[order_dir]
@@ -139,7 +151,7 @@ def read_events(client, table, kind, start, end, offset, limit, order_by="record
         LIMIT {{limit:UInt32}} OFFSET {{offset:UInt64}}
     """, {
         "start": epoch_us(start), "end": epoch_us(end), "event_name": KINDS[kind],
-        "limit": limit + 1, "offset": offset,
+        "limit": limit + 1, "offset": offset, **params,
     })
     return {"events": [serialize(row) for row in rows[:limit]], "has_more": len(rows) > limit}
 
