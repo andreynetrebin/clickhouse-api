@@ -1,4 +1,12 @@
+import base64
+import binascii
+import hashlib
+import json
 from datetime import timedelta, timezone
+from threading import Lock
+from time import monotonic
+
+from clickhouse_connect.driver.external import ExternalData
 
 from .axelot_logs import MOSCOW, moscow_time
 
@@ -39,17 +47,65 @@ def latest_timestamp(client):
     return None
 
 
+# Retain a few versions so an open picker can finish a selection after ingestion adds a name.
+_catalog_lock = Lock()
+_catalogs = {}
+_catalog = None
+_catalog_until = 0
+
+
+class StaleCatalog(Exception):
+    pass
+
+
 def read_filters(client):
-    levels, event_names = client.query(f"""
-        SELECT arraySort(groupUniqArrayIf(severity, severity != '')),
-               arraySort(groupUniqArrayIf(ifNull(event_name, ''), notEmpty(ifNull(event_name, ''))))
-        FROM {TABLE}
-        WHERE {PUBLISHED}
-    """).result_rows[0]
-    return {"levels": levels, "types": event_names}
+    global _catalog, _catalog_until
+    with _catalog_lock:
+        if _catalog is not None and monotonic() < _catalog_until:
+            return _catalog
+        levels, names = client.query(f"""
+            SELECT arraySort(groupUniqArrayIf(severity, severity != '')),
+                   arraySort(groupUniqArrayIf(ifNull(event_name, ''), notEmpty(ifNull(event_name, ''))))
+            FROM {TABLE}
+            WHERE {PUBLISHED}
+        """).result_rows[0]
+        version = hashlib.sha256(json.dumps(names, ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
+        _catalog = {"levels": levels, "types": names, "catalog_version": version}
+        _catalogs.pop(version, None)
+        _catalogs[version] = names
+        if len(_catalogs) > 4:
+            del _catalogs[next(iter(_catalogs))]
+        _catalog_until = monotonic() + 120
+        return _catalog
 
 
-def read_events(client, start, end, level, event_type, search, offset, limit, order_by="event_time", order_dir="desc"):
+def selected_event_names(client, selection):
+    if not selection:
+        return None
+    version, dot, data = selection.partition(".")
+    if not dot or len(version) != 24 or not data:
+        raise ValueError("Invalid catalog token")
+    try:
+        mask = base64.b64decode(data + "=" * (-len(data) % 4), altchars=b"-_", validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("Invalid selection encoding") from exc
+    with _catalog_lock:
+        names = _catalogs.get(version)
+    if names is None:
+        catalog = read_filters(client)
+        if catalog["catalog_version"] != version:
+            raise StaleCatalog
+        names = catalog["types"]
+    if len(mask) != (len(names) + 7) // 8 or int.from_bytes(mask, "little").bit_length() > len(names):
+        raise ValueError("Invalid selection length")
+    selected = [name for index, name in enumerate(names) if mask[index // 8] & (1 << (index % 8))]
+    if not selected:
+        raise ValueError("Empty event selection")
+    return selected
+
+
+def read_events(client, start, end, level, event_type, search, offset, limit, order_by="event_time",
+                order_dir="desc", *, event_types=None):
     params = {
         "first_day": start.astimezone(MOSCOW).date(),
         "last_day": (end - timedelta(microseconds=1)).astimezone(MOSCOW).date(),
@@ -65,6 +121,17 @@ def read_events(client, start, end, level, event_type, search, offset, limit, or
     if event_type:
         clauses.append("event_name = {event_type:String}")
         params["event_type"] = event_type
+    query_options = {}
+    if event_types is not None:
+        # Send large selections in the request body to stay within the HTTP URL limit.
+        data = "\n".join(json.dumps({"name": name}, ensure_ascii=False) for name in event_types)
+        query_options["external_data"] = ExternalData(
+            file_name="selected_journal_events",
+            data=data.encode("utf-8"),
+            fmt="JSONEachRow",
+            structure="name String",
+        )
+        clauses.append("event_name IN (SELECT name FROM selected_journal_events)")
     if search:
         fields = ("event_name", "user_name", "computer", "metadata_name", "comment", "data_presentation")
         clauses.append("(" + " OR ".join(
@@ -87,7 +154,7 @@ def read_events(client, start, end, level, event_type, search, offset, limit, or
         WHERE {" AND ".join(clauses)}
         ORDER BY {sort}, source_id, event_date, source_file, attempt_id, source_row
         LIMIT {{limit:UInt32}} OFFSET {{offset:UInt64}}
-    """, parameters=params)
+    """, parameters=params, **query_options)
     rows = list(result.named_results())
     return {"has_more": len(rows) > limit, "events": [serialize(row) for row in rows[:limit]]}
 

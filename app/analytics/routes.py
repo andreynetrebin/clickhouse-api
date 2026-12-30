@@ -536,6 +536,7 @@ def wms_journal_demo_events(
     date_to: str | None = None,
     level: str = Query("", max_length=50),
     event_type: str = Query("", max_length=512),
+    event_selection: str = Query("", max_length=6000),
     search: str = Query("", max_length=300),
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
@@ -545,9 +546,18 @@ def wms_journal_demo_events(
 ):
     start, end = wms_demo_period(client, date_from, date_to, journal_demo_logs.latest_timestamp, timedelta(hours=1))
     try:
+        try:
+            event_types = journal_demo_logs.selected_event_names(client, event_selection)
+        except journal_demo_logs.StaleCatalog as exc:
+            raise HTTPException(409, "Справочник событий обновился. Обновите страницу и повторите выбор.") from exc
+        except ValueError as exc:
+            raise HTTPException(422, "Некорректный выбор событий журнала.") from exc
         data = journal_demo_logs.read_events(
-            client, start, end, level, event_type, search.strip(), offset, limit, order_by, order_dir
+            client, start, end, level, event_type, search.strip(), offset, limit, order_by, order_dir,
+            event_types=event_types,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Не удалось загрузить журнал регистрации.") from exc
     return {**data, "date_from": start.isoformat(), "date_to": end.isoformat()}
